@@ -1,0 +1,20 @@
+# Copy this to ~/.dbt/profiles.yml for dbt Core (dbt Cloud uses its own
+# connection settings instead). Do not commit your real profiles.yml.
+#
+# Authenticate once with:  gcloud auth application-default login
+#
+# location MUST match the location of the raw `mp2` dataset
+# (BigQuery console -> mp2 -> Details -> Data location), otherwise every
+# staging model fails with "Not found: Dataset ... in location ...".
+
+mp2:
+  target: dev
+  outputs:
+    dev:
+      type: bigquery
+      method: oauth
+      project: aly6600-510203
+      dataset: mp2_dbt          # dbt builds models here; snapshots go to mp2_dbt_snapshots
+      location: US              # change to match the mp2 dataset
+      threads: 4
+      job_execution_timeout_seconds: 300

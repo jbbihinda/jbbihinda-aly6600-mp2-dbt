@@ -1,0 +1,44 @@
+name: 'mp2_customer_health'
+version: '1.0.0'
+config-version: 2
+
+# Profile name must match the entry in ~/.dbt/profiles.yml (see profiles.example.yml)
+# or the dbt Cloud connection.
+profile: 'mp2'
+
+model-paths: ["models"]
+test-paths: ["tests"]
+snapshot-paths: ["snapshots"]
+macro-paths: ["macros"]
+
+clean-targets: ["target", "dbt_packages"]
+
+vars:
+  # Where the raw tables live. Defaults match BigQuery: aly6600-510203.mp2
+  # (the source database defaults to the project in the active connection).
+  raw_schema: 'mp2'
+
+  # 99999 appears in 17 of 70 subscription rows, on every plan from Starter to
+  # Enterprise and on 5-seat accounts. It is a placeholder, not a price, so
+  # staging turns it into NULL and flags the row instead of summing it.
+  mrr_placeholder_value: 99999
+
+  # Support SLA targets (hours to close) by normalized priority.
+  sla_hours:
+    urgent: 24
+    high: 72
+    medium: 120
+    low: 240
+
+  # A user counts as active if they logged in within this many days of the
+  # latest login in the data (the data ends in 2025, so CURRENT_DATE is not used).
+  active_user_window_days: 90
+
+models:
+  mp2_customer_health:
+    staging:
+      +materialized: view
+    intermediate:
+      +materialized: view
+    marts:
+      +materialized: table
