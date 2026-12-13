@@ -1,0 +1,153 @@
+version: 2
+
+# Annotation format for every test below:
+#   WHY    - what about THIS dataset makes the column fragile
+#   BREAKS - the specific downstream number, join or row that goes wrong if it fails
+
+models:
+  - name: stg_mp2__accounts
+    description: One row per account; blank industry labelled 'Unknown', region upper-cased.
+    columns:
+      - name: account_id
+        description: Primary key.
+        data_tests:
+          # WHY: account_id is the key all three rollups join on in int_accounts__health
+          #      and is the grain of dim_accounts.
+          # BREAKS: a duplicated account produces two dim_accounts rows for one customer,
+          #      so every fct_subscriptions / fct_support_tickets row for it joins twice
+          #      and its MRR and ticket counts double in any BI join.
+          - unique
+          # BREAKS: a NULL account_id can never match a subscription, user or ticket,
+          #      so that customer shows 0 MRR and 0 tickets in dim_accounts.
+          - not_null
+      - name: region
+        description: Sales region. 'NA' = North America.
+        data_tests:
+          # WHY: 17 of 60 accounts (28%) are 'NA' for North America. Tools that read
+          #      'NA' as "missing" (pandas defaults, a BigQuery reload with
+          #      null_marker='NA') silently turn them into NULL.
+          # BREAKS: those 17 accounts disappear from the North America slice of any
+          #      region report built on dim_accounts and show up as a blank region.
+          - not_null
+          # BREAKS: a new spelling ('North America', 'Emea') would split one region
+          #      into two groups in dim_accounts and under-report each of them.
+          - accepted_values:
+              arguments:
+                values: ['NA', 'EMEA', 'APAC', 'LATAM']
+
+  - name: stg_mp2__subscriptions
+    description: >
+      One row per subscription. Status lower-cased; the 99999 MRR placeholder is
+      NULLed and flagged in is_mrr_placeholder.
+    columns:
+      - name: subscription_id
+        description: Primary key and the unique_key of snap_subscriptions.
+        data_tests:
+          # WHY: this is the snapshot's unique_key as well as fct_subscriptions' grain.
+          # BREAKS: with a duplicate id, the snapshot merge matches two source rows
+          #      to one history row, so it either errors or writes one subscription's
+          #      plan change onto the other's history. fct_subscriptions would also
+          #      count that MRR twice.
+          - unique
+          - not_null
+      - name: account_id
+        data_tests:
+          # BREAKS: a NULL account_id groups into a NULL row in
+          #      int_subscriptions__account_rollup that no account joins to, so that
+          #      MRR is in fct_subscriptions but missing from dim_accounts.active_mrr.
+          - not_null
+          # WHY: int_accounts__health starts FROM accounts and LEFT JOINs the rollup.
+          # BREAKS: a subscription for an account not in mp2_accounts is dropped
+          #      silently from dim_accounts. Total MRR in dim_accounts then no longer
+          #      matches fct_subscriptions (assert_dim_accounts_mrr_reconciles fails).
+          - relationships:
+              arguments:
+                to: ref('stg_mp2__accounts')
+                field: account_id
+      - name: subscription_status
+        data_tests:
+          # WHY: the raw column mixes 'active' (38) and 'Active' (20). Every
+          #      downstream metric filters on exactly 'active'.
+          # BREAKS: if the lower() in staging is removed, or a new status such as
+          #      'paused' arrives, those rows stop counting as active. 20 of 58 active
+          #      subscriptions would drop out of dim_accounts.active_mrr and
+          #      active_subscriptions, and accounts whose only subscriptions are
+          #      'Active' would be mislabelled 'churned' in customer_status.
+          - accepted_values:
+              arguments:
+                values: ['active', 'churned']
+
+  - name: stg_mp2__tickets
+    description: One row per ticket; priority and status lower-cased.
+    columns:
+      - name: ticket_id
+        description: Primary key.
+        data_tests:
+          # BREAKS: a duplicated ticket is counted twice in dim_accounts.total_tickets
+          #      and sla_breached_tickets and in any ticket volume chart on
+          #      fct_support_tickets.
+          - unique
+          - not_null
+      - name: account_id
+        data_tests:
+          # BREAKS: tickets for an unknown account are in fct_support_tickets but have
+          #      no row in dim_accounts, so an inner join (tickets by region or
+          #      industry) drops them and dim totals no longer add up to the fact.
+          - relationships:
+              arguments:
+                to: ref('stg_mp2__accounts')
+                field: account_id
+      - name: priority
+        data_tests:
+          # WHY: raw values are 'High', 'high', 'URGENT', 'Medium', 'Low'. The SLA
+          #      target in int_tickets__sla_metrics is looked up by exact match.
+          # BREAKS: an unrecognised priority (e.g. 'critical', or upper case if the
+          #      lower() is removed) gets a NULL sla_target_hours, so is_sla_breached
+          #      is NULL and the ticket is left out of
+          #      dim_accounts.sla_breached_tickets, under-reporting breaches.
+          - accepted_values:
+              arguments:
+                values: ['urgent', 'high', 'medium', 'low']
+      - name: ticket_status
+        data_tests:
+          # WHY: raw mixes 'closed', 'Closed' and 'resolved'. is_open is defined as
+          #      status = 'open'.
+          # BREAKS: a new status such as 'pending' is treated as closed: the ticket
+          #      drops out of dim_accounts.open_tickets and its open age is never
+          #      checked against SLA.
+          - accepted_values:
+              arguments:
+                values: ['open', 'closed', 'resolved']
+
+  - name: stg_mp2__users
+    description: One row per user; email and role lower-cased.
+    columns:
+      - name: user_id
+        description: Primary key.
+        data_tests:
+          - unique
+          - not_null
+      - name: email
+        data_tests:
+          # WHY: one email is one login. The table has 301 rows; a re-sent user
+          #      record with a new user_id would look like an extra seat.
+          # BREAKS: duplicate logins inflate dim_accounts.total_users and
+          #      active_users, overstating seat adoption for that account.
+          - unique
+      - name: user_role
+        data_tests:
+          # WHY: the raw column splits admins into 'admin' (75) and 'Admin' (74).
+          # BREAKS: admin_users in int_users__account_rollup counts role = 'admin',
+          #      so without the normalisation dim_accounts would show about half
+          #      the real admins, and an unexpected role would count as none.
+          - accepted_values:
+              arguments:
+                values: ['admin', 'member', 'viewer']
+      - name: account_id
+        data_tests:
+          # BREAKS: users of an unknown account never reach dim_accounts, so seat
+          #      counts there don't match the user table.
+          - relationships:
+              arguments:
+                to: ref('stg_mp2__accounts')
+                field: account_id

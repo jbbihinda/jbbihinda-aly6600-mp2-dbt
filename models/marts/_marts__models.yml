@@ -1,0 +1,69 @@
+version: 2
+
+models:
+  - name: dim_accounts
+    description: >
+      Account dimension, one row per account (60), with current subscription,
+      seat and support health. customer_status is 'active', 'churned' or
+      'no_subscription'. active_mrr excludes the 99999 placeholder rows; see
+      active_subscriptions_missing_mrr for how many are unpriced.
+    columns:
+      - name: account_id
+        description: Primary key.
+        data_tests:
+          # WHY: final guard on the grain every fact table joins to.
+          # BREAKS: a duplicate here doubles every ticket and subscription joined to
+          #      that account in BI, even if all upstream tests passed.
+          - unique
+          - not_null
+      - name: customer_status
+        data_tests:
+          # BREAKS: segment filters in reports ('active customers') rely on exactly
+          #      these three labels; a new label from an edited CASE would silently
+          #      fall outside every filter.
+          - accepted_values:
+              arguments:
+                values: ['active', 'churned', 'no_subscription']
+
+  - name: fct_support_tickets
+    description: Support ticket fact, one row per ticket (600).
+    columns:
+      - name: ticket_id
+        description: Primary key.
+        data_tests:
+          - unique
+          - not_null
+      - name: account_id
+        data_tests:
+          # BREAKS: a ticket whose account_id has no dim_accounts row disappears from
+          #      every report that joins the fact to the dimension (tickets by
+          #      region, industry or customer_status).
+          - relationships:
+              arguments:
+                to: ref('dim_accounts')
+                field: account_id
+      - name: sla_target_hours
+        data_tests:
+          # WHY: second line of defence behind the priority accepted_values test.
+          #      This catches a priority that passes staging but is missing from
+          #      var('sla_hours').
+          # BREAKS: NULL target makes is_sla_breached NULL; the SLA breach rate
+          #      silently leaves that ticket out of both numerator and denominator.
+          - not_null
+
+  - name: fct_subscriptions
+    description: Subscription fact, one row per subscription (70).
+    columns:
+      - name: subscription_id
+        description: Primary key.
+        data_tests:
+          - unique
+          - not_null
+      - name: account_id
+        data_tests:
+          # BREAKS: MRR on a subscription with no dim_accounts row is lost from any
+          #      MRR-by-region or by-industry report.
+          - relationships:
+              arguments:
+                to: ref('dim_accounts')
+                field: account_id

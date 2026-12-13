@@ -1,0 +1,34 @@
+version: 2
+
+models:
+  - name: int_tickets__sla_metrics
+    description: >
+      One row per ticket with resolution_hours (closed tickets), open_age_hours
+      (open tickets, measured to the latest updated_at in the data),
+      sla_target_hours from var('sla_hours') and is_sla_breached.
+
+  - name: int_subscriptions__account_rollup
+    description: Subscriptions aggregated to one row per account (active counts, known MRR, seats).
+    columns:
+      - name: account_id
+        data_tests:
+          # WHY: this is a grain guard. 18 accounts hold 2-3 active subscriptions,
+          #      so this model is the one place a fan-out can start.
+          # BREAKS: if someone adds plan_tier to the GROUP BY, those accounts get
+          #      several rows and the LEFT JOIN in int_accounts__health duplicates
+          #      them in dim_accounts, multiplying their MRR, users and tickets.
+          - unique
+
+  - name: int_users__account_rollup
+    description: >
+      Users aggregated to one row per account. A last login earlier than the user's
+      created date (4 users) is treated as no login.
+    columns:
+      - name: account_id
+        data_tests:
+          # BREAKS: same fan-out risk as the subscription rollup. A second row per
+          #      account duplicates that account in dim_accounts.
+          - unique
+
+  - name: int_accounts__health
+    description: Account attributes joined to the subscription, user and ticket rollups.

@@ -1,0 +1,19 @@
+version: 2
+
+sources:
+  - name: mp2
+    description: >
+      Raw SaaS tables loaded from CSV into BigQuery (aly6600-510203.mp2).
+      Only staging models select from these, always through source().
+    schema: "{{ var('raw_schema', 'mp2') }}"
+    tables:
+      - name: mp2_accounts
+        description: One row per customer account (60 rows).
+      - name: mp2_subscriptions
+        description: >
+          One row per subscription (70 rows). An account can hold up to 4
+          subscriptions and 21 accounts hold none.
+      - name: mp2_tickets
+        description: One row per support ticket (600 rows).
+      - name: mp2_users
+        description: One row per user seat (301 rows).
